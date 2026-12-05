@@ -1,587 +1,357 @@
-// FRC Scouting System - Main Application Logic
+// Scouting form: renders CONFIG (config.js) and submits straight to the server.
+// Pit tab  -> POST /api/pit    Match tab -> POST /api/match
+// Drafts are kept per tab in localStorage (photos excluded), so a failed submit
+// on bad event Wi-Fi never loses answers: fix the connection and press Submit again.
 
-class ScoutingApp {
+'use strict';
+
+const ENDPOINTS = { tab_pre_scouting: '/api/pit', tab_match_scouting: '/api/match' };
+const KEEP_AFTER_SUBMIT = {               // fields that stay filled for the next entry
+    tab_pre_scouting: ['pre_scouter_name'],
+    tab_match_scouting: ['scouter_name', 'alliance'],
+};
+const PHOTO_MAX_SIDE = 1024;
+const PHOTO_QUALITY = 0.7;
+
+const store = {
+    get(key, fallback = null) {
+        try { const v = localStorage.getItem(key); return v === null ? fallback : JSON.parse(v); }
+        catch { return fallback; }
+    },
+    set(key, value) {
+        try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* quota/private mode: drafts are best effort */ }
+    },
+    remove(key) { try { localStorage.removeItem(key); } catch { /* ignore */ } },
+};
+
+class ScoutingForm {
     constructor() {
         this.form = document.getElementById('scouting-form');
+        this.formArea = document.getElementById('form-area');
+        this.gate = document.getElementById('code-gate');
+        this.codeInput = document.getElementById('scout-code');
         this.submitBtn = document.getElementById('submit-btn');
-        this.resetBtn = document.getElementById('reset-btn');
-        this.newEntryBtn = document.getElementById('new-entry-btn');
-        this.qrDisplay = document.getElementById('qr-display');
-        this.statusContainer = document.getElementById('status-container');
-        this.historyContainer = document.getElementById('history-container');
+        this.status = document.getElementById('status-container');
 
-        this.formData = {};
-        this.counterValues = {};
+        this.counters = {};
+        this.photos = {};
+        this.fieldsByTab = {};
+        this.activeTab = store.get('activeTab', CONFIG.tabs[0].id);
+        if (!ENDPOINTS[this.activeTab]) this.activeTab = CONFIG.tabs[0].id;
 
-        this.init();
+        CONFIG.fields.forEach(f => {
+            const tab = CONFIG.categories[f.category].tab;
+            (this.fieldsByTab[tab] ||= []).push(f);
+        });
+
+        this.render();
+        document.getElementById('reset-btn').addEventListener('click', () => this.reset(false));
+        this.submitBtn.addEventListener('click', () => this.submit());
+        document.getElementById('code-btn').addEventListener('click', () => this.checkCode());
+        this.codeInput.addEventListener('keydown', e => { if (e.key === 'Enter') this.checkCode(); });
+        this.loadServerConfig();
     }
 
-    init() {
-        this.renderForm();
-        this.attachEventListeners();
-        this.loadHistory();
-        this.loadFromLocalStorage();
+    // ── Server config + scout code ───────────────────────────────
+
+    async loadServerConfig() {
+        try {
+            const res = await fetch('/api/config', { cache: 'no-store' });
+            const cfg = await res.json();
+            document.getElementById('event-key').textContent = cfg.event_key;
+            this.showForm(!cfg.code_required || store.get('scoutCode'));
+        } catch {
+            document.getElementById('event-key').textContent = 'offline';
+            this.showForm(true);   // let them fill in; submit will tell them if it fails
+            this.showStatus('Cannot reach the server right now. You can still fill the form in.', 'error');
+        }
     }
 
-    renderForm() {
-        this.form.innerHTML = ''; // clear
+    showForm(show) {
+        this.formArea.classList.toggle('hidden', !show);
+        this.gate.classList.toggle('hidden', show);
+        if (!show) this.codeInput.focus();
+    }
 
-        // 1. Create Tab Buttons
-        const tabContainer = document.createElement('div');
-        tabContainer.className = 'tab-container';
+    async checkCode() {
+        const code = this.codeInput.value.trim();
+        if (!code) return;
+        try {
+            const res = await fetch('/api/check-code', { method: 'POST', headers: { 'X-Scout-Code': code } });
+            if (res.ok) {
+                store.set('scoutCode', code);
+                this.codeInput.value = '';
+                this.showForm(true);
+                this.showStatus('Code accepted.', 'success');
+            } else {
+                this.showStatus('That code is wrong. Check with your scouting lead.', 'error');
+            }
+        } catch {
+            this.showStatus('Cannot reach the server. Check your connection.', 'error');
+        }
+    }
 
-        // 2. Create Tab Content Areas
-        const tabContents = {};
+    // ── Rendering ────────────────────────────────────────────────
 
-        CONFIG.tabs.forEach((tab, index) => {
-            // Tab Button
+    render() {
+        const tabBar = document.createElement('div');
+        tabBar.className = 'tab-container';
+        this.form.appendChild(tabBar);
+
+        CONFIG.tabs.forEach(tab => {
             const btn = document.createElement('button');
             btn.type = 'button';
-            btn.className = `tab-btn ${index === 0 ? 'active' : ''}`;
+            btn.className = 'tab-btn';
             btn.textContent = tab.label;
-            btn.dataset.target = tab.id;
+            btn.dataset.tab = tab.id;
+            btn.addEventListener('click', () => this.switchTab(tab.id));
+            tabBar.appendChild(btn);
 
-            btn.addEventListener('click', (e) => {
-                document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
-                document.querySelectorAll('.tab-content').forEach(c => c.style.display = 'none');
-
-                e.target.classList.add('active');
-                document.getElementById(tab.id).style.display = 'block';
-                this.form.dataset.activeTab = tab.id; // Track which tab is active for submission
-            });
-
-            tabContainer.appendChild(btn);
-
-            // Tab Content Div
             const content = document.createElement('div');
+            content.className = 'tab-content';
             content.id = tab.id;
-            content.className = `tab-content`;
-            content.style.display = index === 0 ? 'block' : 'none';
-            tabContents[tab.id] = content;
-        });
-
-        this.form.dataset.activeTab = CONFIG.tabs[0].id;
-        this.form.appendChild(tabContainer);
-
-        // Group fields by category
-        const categorizedFields = {};
-        CONFIG.fields.forEach(field => {
-            if (!categorizedFields[field.category]) categorizedFields[field.category] = [];
-            categorizedFields[field.category].push(field);
-        });
-
-        // Render each category section into the correct tab
-        Object.keys(CONFIG.categories).forEach(categoryKey => {
-            if (!categorizedFields[categoryKey]) return;
-
-            // Filter out wifi_only fields for the QR code submission side
-            const fieldsToRender = categorizedFields[categoryKey].filter(f => !f.wifi_only);
-            if (fieldsToRender.length === 0) return;
-
-            const categoryMeta = CONFIG.categories[categoryKey];
-            const section = document.createElement('div');
-            section.className = 'form-section';
-
-            const heading = document.createElement('h2');
-            heading.textContent = categoryMeta.label;
-            section.appendChild(heading);
-
-            // Optional warning note (e.g., photo limits)
-            if (categoryMeta.note) {
-                const note = document.createElement('p');
-                note.className = 'category-note';
-                note.textContent = categoryMeta.note;
-                section.appendChild(note);
-            }
-
-            fieldsToRender.forEach(field => {
-                const formGroup = this.createFormField(field);
-                section.appendChild(formGroup);
-            });
-
-            // Append to the specific tab defined in config
-            if (tabContents[categoryMeta.tab]) {
-                tabContents[categoryMeta.tab].appendChild(section);
-            }
-        });
-
-        Object.values(tabContents).forEach(content => {
             this.form.appendChild(content);
         });
+
+        Object.entries(CONFIG.categories).forEach(([key, cat]) => {
+            const fields = CONFIG.fields.filter(f => f.category === key);
+            if (!fields.length) return;
+            const section = document.createElement('div');
+            section.className = 'form-section';
+            const h = document.createElement('h2');
+            h.textContent = cat.label;
+            section.appendChild(h);
+            if (cat.note) {
+                const p = document.createElement('p');
+                p.className = 'category-note';
+                p.textContent = cat.note;
+                section.appendChild(p);
+            }
+            fields.forEach(f => section.appendChild(this.field(f, cat.tab)));
+            document.getElementById(cat.tab).appendChild(section);
+        });
+
+        CONFIG.tabs.forEach(t => this.restoreDraft(t.id));
+        this.switchTab(this.activeTab);
     }
 
-    createFormField(field) {
-        const formGroup = document.createElement('div');
-        formGroup.className = 'form-group';
+    switchTab(id) {
+        this.activeTab = id;
+        store.set('activeTab', id);
+        this.form.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === id));
+        this.form.querySelectorAll('.tab-content').forEach(c => c.classList.toggle('active', c.id === id));
+    }
 
+    field(f, tab) {
+        const group = document.createElement('div');
+        group.className = 'form-group';
         const label = document.createElement('label');
-        label.textContent = field.label + (field.required ? ' *' : '');
-        label.setAttribute('for', field.id);
-        formGroup.appendChild(label);
+        label.textContent = f.label + (f.required ? ' *' : '');
+        label.htmlFor = f.id;
+        group.appendChild(label);
 
-        let input;
-
-        switch (field.type) {
-            case 'counter':
-                input = this.createCounterControl(field);
-                break;
-            case 'checkbox':
-                input = this.createCheckbox(field);
-                break;
-            case 'dropdown':
-                input = this.createDropdown(field);
-                break;
-            case 'textarea':
-                input = this.createTextarea(field);
-                break;
-            case 'number':
-                input = this.createNumberInput(field);
-                break;
-            case 'file':
-                input = this.createFileInput(field);
-                break;
-            case 'text':
-            default:
-                input = this.createTextInput(field);
-                break;
-        }
-
-        formGroup.appendChild(input);
-        return formGroup;
-    }
-
-    createCounterControl(field) {
-        const wrapper = document.createElement('div');
-        wrapper.className = 'counter-control';
-
-        const minusBtn = document.createElement('button');
-        minusBtn.type = 'button';
-        minusBtn.className = 'counter-btn minus';
-        minusBtn.textContent = '−';
-
-        const valueDisplay = document.createElement('div');
-        valueDisplay.className = 'counter-value';
-        valueDisplay.textContent = '0';
-        valueDisplay.id = field.id + '-value';
-
-        const plusBtn = document.createElement('button');
-        plusBtn.type = 'button';
-        plusBtn.className = 'counter-btn plus';
-        plusBtn.textContent = '+';
-
-        // Initialize counter value
-        this.counterValues[field.id] = 0;
-
-        // Event listeners
-        minusBtn.addEventListener('click', () => {
-            const currentValue = this.counterValues[field.id];
-            const minValue = field.min !== undefined ? field.min : 0;
-            if (currentValue > minValue) {
-                this.counterValues[field.id]--;
-                valueDisplay.textContent = this.counterValues[field.id];
-                this.saveToLocalStorage();
-            }
-        });
-
-        plusBtn.addEventListener('click', () => {
-            const currentValue = this.counterValues[field.id];
-            const maxValue = field.max !== undefined ? field.max : 999;
-            if (currentValue < maxValue) {
-                this.counterValues[field.id]++;
-                valueDisplay.textContent = this.counterValues[field.id];
-                this.saveToLocalStorage();
-            }
-        });
-
-        wrapper.appendChild(minusBtn);
-        wrapper.appendChild(valueDisplay);
-        wrapper.appendChild(plusBtn);
-
-        return wrapper;
-    }
-
-    createCheckbox(field) {
-        const wrapper = document.createElement('div');
-        wrapper.className = 'checkbox-wrapper';
-
-        const checkbox = document.createElement('input');
-        checkbox.type = 'checkbox';
-        checkbox.id = field.id;
-        checkbox.name = field.id;
-
-        const label = document.createElement('label');
-        label.textContent = 'Yes';
-        label.setAttribute('for', field.id);
-        label.style.marginBottom = '0';
-
-        wrapper.appendChild(checkbox);
-        wrapper.appendChild(label);
-
-        checkbox.addEventListener('change', () => this.saveToLocalStorage());
-
-        return wrapper;
-    }
-
-    createDropdown(field) {
-        const select = document.createElement('select');
-        select.id = field.id;
-        select.name = field.id;
-        select.required = field.required || false;
-
-        // Add default empty option if not required
-        if (!field.required) {
-            const defaultOption = document.createElement('option');
-            defaultOption.value = '';
-            defaultOption.textContent = '-- Select --';
-            select.appendChild(defaultOption);
-        }
-
-        // Add options
-        field.options.forEach(optionText => {
-            const option = document.createElement('option');
-            option.value = optionText;
-            option.textContent = optionText;
-            select.appendChild(option);
-        });
-
-        select.addEventListener('change', () => this.saveToLocalStorage());
-
-        return select;
-    }
-
-    createTextarea(field) {
-        const textarea = document.createElement('textarea');
-        textarea.id = field.id;
-        textarea.name = field.id;
-        textarea.placeholder = field.label;
-
-        textarea.addEventListener('input', () => this.saveToLocalStorage());
-
-        return textarea;
-    }
-
-    createNumberInput(field) {
-        const input = document.createElement('input');
-        input.type = 'number';
-        input.id = field.id;
-        input.name = field.id;
-        input.required = field.required || false;
-        input.placeholder = field.label;
-
-        if (field.min !== undefined) input.min = field.min;
-        if (field.max !== undefined) input.max = field.max;
-
-        input.addEventListener('input', () => this.saveToLocalStorage());
-
-        return input;
-    }
-
-    createTextInput(field) {
-        const input = document.createElement('input');
-        input.type = 'text';
-        input.id = field.id;
-        input.name = field.id;
-        input.required = field.required || false;
-        input.placeholder = field.label;
-
-        input.addEventListener('input', () => this.saveToLocalStorage());
-
-        return input;
-    }
-
-    createFileInput(field) {
-        const input = document.createElement('input');
-        input.type = 'file';
-        input.id = field.id;
-        input.name = field.id;
-        if (field.accept) input.accept = field.accept;
-
-        input.addEventListener('change', (e) => {
-            const file = e.target.files[0];
-            if (!file) {
-                delete this.formData[field.id];
-                this.saveToLocalStorage();
-                return;
-            }
-
-            // Downscale image to save space
-            const reader = new FileReader();
-            reader.onload = (event) => {
-                const img = new Image();
-                img.onload = () => {
-                    const canvas = document.createElement('canvas');
-                    const ctx = canvas.getContext('2d');
-
-                    const MAX_WIDTH = 600;
-                    const MAX_HEIGHT = 600;
-                    let width = img.width;
-                    let height = img.height;
-
-                    if (width > height) {
-                        if (width > MAX_WIDTH) {
-                            height *= MAX_WIDTH / width;
-                            width = MAX_WIDTH;
-                        }
-                    } else {
-                        if (height > MAX_HEIGHT) {
-                            width *= MAX_HEIGHT / height;
-                            height = MAX_HEIGHT;
-                        }
-                    }
-
-                    canvas.width = width;
-                    canvas.height = height;
-                    ctx.drawImage(img, 0, 0, width, height);
-
-                    // Compress as JPEG
-                    this.formData[field.id] = canvas.toDataURL('image/jpeg', 0.6);
-                    this.saveToLocalStorage();
+        const save = () => this.saveDraft(tab);
+        let el;
+        switch (f.type) {
+            case 'counter': {
+                el = document.createElement('div');
+                el.className = 'counter-control';
+                const min = f.min ?? 0, max = f.max ?? 999;
+                const minus = Object.assign(document.createElement('button'), { type: 'button', className: 'counter-btn minus', textContent: '−' });
+                const value = Object.assign(document.createElement('div'), { className: 'counter-value', id: f.id + '-value', textContent: '0' });
+                const plus = Object.assign(document.createElement('button'), { type: 'button', className: 'counter-btn plus', textContent: '+' });
+                minus.setAttribute('aria-label', `${f.label}: minus one`);
+                plus.setAttribute('aria-label', `${f.label}: plus one`);
+                this.counters[f.id] = 0;
+                const bump = d => {
+                    const n = Math.min(max, Math.max(min, this.counters[f.id] + d));
+                    this.counters[f.id] = n; value.textContent = n; save();
                 };
-                img.src = event.target.result;
-            };
-            reader.readAsDataURL(file);
-        });
-
-        return input;
-    }
-
-    attachEventListeners() {
-        this.submitBtn.addEventListener('click', () => this.handleSubmit());
-        this.resetBtn.addEventListener('click', () => this.handleReset());
-        this.newEntryBtn.addEventListener('click', () => this.handleNewEntry());
-    }
-
-    collectFormData() {
-        const data = {
-            timestamp: new Date().toISOString()
-        };
-
-        const activeTab = this.form.dataset.activeTab;
-
-        CONFIG.fields.forEach(field => {
-            // Only collect fields for the active tab
-            const categoryMeta = CONFIG.categories[field.category];
-            if (!categoryMeta || categoryMeta.tab !== activeTab) return;
-
-            if (field.type === 'counter') {
-                data[field.id] = this.counterValues[field.id] || 0;
-            } else if (field.type === 'checkbox') {
-                const checkbox = document.getElementById(field.id);
-                data[field.id] = checkbox ? checkbox.checked : false;
-            } else if (field.type === 'file') {
-                data[field.id] = this.formData[field.id] || '';
-            } else {
-                const element = document.getElementById(field.id);
-                data[field.id] = element ? element.value : '';
+                minus.addEventListener('click', () => bump(-1));
+                plus.addEventListener('click', () => bump(1));
+                el.append(minus, value, plus);
+                break;
             }
-        });
+            case 'checkbox': {
+                el = document.createElement('div');
+                el.className = 'checkbox-wrapper';
+                const cb = Object.assign(document.createElement('input'), { type: 'checkbox', id: f.id });
+                const yes = Object.assign(document.createElement('label'), { textContent: 'Yes', htmlFor: f.id });
+                cb.addEventListener('change', save);
+                el.append(cb, yes);
+                break;
+            }
+            case 'dropdown': {
+                el = Object.assign(document.createElement('select'), { id: f.id });
+                const blank = Object.assign(document.createElement('option'), { value: '', textContent: '-- Select --' });
+                el.appendChild(blank);
+                f.options.forEach(o => el.appendChild(Object.assign(document.createElement('option'), { value: o, textContent: o })));
+                el.addEventListener('change', save);
+                break;
+            }
+            case 'textarea':
+                el = Object.assign(document.createElement('textarea'), { id: f.id, maxLength: 2000 });
+                el.addEventListener('input', save);
+                break;
+            case 'file': {
+                el = document.createElement('div');
+                const input = Object.assign(document.createElement('input'), { type: 'file', id: f.id, accept: 'image/*' });
+                const preview = Object.assign(document.createElement('img'), { className: 'photo-preview hidden', alt: 'Photo preview' });
+                input.addEventListener('change', () => this.loadPhoto(f.id, input, preview));
+                el.append(input, preview);
+                break;
+            }
+            case 'number':
+                el = Object.assign(document.createElement('input'), { type: 'number', id: f.id, inputMode: 'numeric' });
+                if (f.min !== undefined) el.min = f.min;
+                if (f.max !== undefined) el.max = f.max;
+                el.addEventListener('input', save);
+                break;
+            default:
+                el = Object.assign(document.createElement('input'), { type: 'text', id: f.id, maxLength: 50, autocomplete: 'name' });
+                el.addEventListener('input', save);
+        }
+        group.appendChild(el);
+        return group;
+    }
 
+    loadPhoto(id, input, preview) {
+        const file = input.files[0];
+        if (!file) { delete this.photos[id]; preview.classList.add('hidden'); return; }
+        const url = URL.createObjectURL(file);
+        const img = new Image();
+        img.onload = () => {
+            const scale = Math.min(1, PHOTO_MAX_SIDE / Math.max(img.width, img.height));
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.round(img.width * scale);
+            canvas.height = Math.round(img.height * scale);
+            canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+            URL.revokeObjectURL(url);
+            this.photos[id] = canvas.toDataURL('image/jpeg', PHOTO_QUALITY);
+            preview.src = this.photos[id];
+            preview.classList.remove('hidden');
+        };
+        img.onerror = () => { URL.revokeObjectURL(url); this.showStatus('That file is not a photo this phone can read.', 'error'); };
+        img.src = url;
+    }
+
+    // ── Data ─────────────────────────────────────────────────────
+
+    collect(tab) {
+        const data = { timestamp: new Date().toISOString() };
+        this.fieldsByTab[tab].forEach(f => {
+            const el = document.getElementById(f.id);
+            if (f.type === 'counter') data[f.id] = this.counters[f.id];
+            else if (f.type === 'checkbox') data[f.id] = el.checked;
+            else if (f.type === 'file') { if (this.photos[f.id]) data[f.id] = this.photos[f.id]; }
+            else if (f.type === 'number') data[f.id] = el.value === '' ? '' : Number(el.value);
+            else data[f.id] = el.value.trim();
+        });
         return data;
     }
 
-    validateFormData(data) {
-        const errors = [];
-        const activeTab = this.form.dataset.activeTab;
+    validate(tab, data) {
+        return this.fieldsByTab[tab]
+            .filter(f => f.required && (data[f.id] === '' || data[f.id] === undefined))
+            .map(f => `${f.label} is required`);
+    }
 
-        CONFIG.fields.forEach(field => {
-            const categoryMeta = CONFIG.categories[field.category];
-            if (!categoryMeta || categoryMeta.tab !== activeTab) return;
+    saveDraft(tab) {
+        const data = this.collect(tab);
+        this.fieldsByTab[tab].filter(f => f.type === 'file').forEach(f => delete data[f.id]);
+        store.set('draft:' + tab, data);
+    }
 
-            if (field.required) {
-                const value = data[field.id];
-                if (value === '' || value === null || value === undefined) {
-                    errors.push(`${field.label} is required`);
-                }
-            }
+    restoreDraft(tab) {
+        const data = store.get('draft:' + tab);
+        if (!data) return;
+        this.fieldsByTab[tab].forEach(f => {
+            const v = data[f.id];
+            if (v === undefined || v === null) return;
+            const el = document.getElementById(f.id);
+            if (f.type === 'counter') { this.counters[f.id] = v; document.getElementById(f.id + '-value').textContent = v; }
+            else if (f.type === 'checkbox') el.checked = !!v;
+            else if (f.type !== 'file') el.value = v;
         });
-
-        return errors;
     }
 
-    handleSubmit() {
-        const data = this.collectFormData();
-        const errors = this.validateFormData(data);
-
-        if (errors.length > 0) {
-            this.showStatus(errors.join('<br>'), 'error');
-            return;
-        }
-
-        // Remove base64 image data before generating QR code due to size limits
-        const qrData = { ...data };
-        CONFIG.fields.forEach(field => {
-            if (field.type === 'file') {
-                delete qrData[field.id];
-            }
+    reset(afterSubmit) {
+        if (!afterSubmit && !confirm('Clear this tab?')) return;
+        const tab = this.activeTab;
+        const keep = afterSubmit ? KEEP_AFTER_SUBMIT[tab] : [];
+        this.fieldsByTab[tab].forEach(f => {
+            if (keep.includes(f.id)) return;
+            const el = document.getElementById(f.id);
+            if (f.type === 'counter') { this.counters[f.id] = 0; document.getElementById(f.id + '-value').textContent = '0'; }
+            else if (f.type === 'checkbox') el.checked = false;
+            else if (f.type === 'file') {
+                delete this.photos[f.id];
+                el.value = '';
+                el.parentElement.querySelector('.photo-preview').classList.add('hidden');
+            } else el.value = '';
         });
-
-        // Compress data for QR code (remove whitespace)
-        const jsonString = JSON.stringify(qrData);
-
-        // Generate QR Code
-        this.generateQR(jsonString, qrData);
-
-        // Save to history (save full data including photo)
-        this.saveToHistory(data);
-
-        this.showStatus('QR Code generated successfully!', 'success');
-    }
-
-    generateQR(jsonString, data) {
-        // Clear previous QR code
-        const qrcodeContainer = document.getElementById('qrcode');
-        qrcodeContainer.innerHTML = '';
-
-        // Generate new QR code — pass the container div directly (qrcodejs API)
-        try {
-            new QRCode(qrcodeContainer, {
-                text: jsonString,
-                width: 256,
-                height: 256,
-                colorDark: '#000000',
-                colorLight: '#ffffff',
-                correctLevel: QRCode.CorrectLevel.H
-            });
-        } catch (e) {
-            console.error('QR Code generation error:', e);
-            this.showStatus('Error generating QR code: ' + e.message, 'error');
-            return;
-        }
-
-        // Update display info
-        document.getElementById('qr-match-num').textContent = data.match_number || 'N/A';
-        document.getElementById('qr-team-num').textContent = data.team_number || 'N/A';
-
-        // Show QR display
-        this.qrDisplay.classList.add('active');
-
-        // Scroll to QR code
-        this.qrDisplay.scrollIntoView({ behavior: 'smooth' });
-    }
-
-    handleReset() {
-        if (confirm('Are you sure you want to reset the form?')) {
-            // Reset all counter values
-            Object.keys(this.counterValues).forEach(key => {
-                this.counterValues[key] = 0;
-                const valueDisplay = document.getElementById(key + '-value');
-                if (valueDisplay) {
-                    valueDisplay.textContent = '0';
-                }
-            });
-
-            // Reset form inputs
-            this.form.reset();
-
-            // Clear localStorage
-            localStorage.removeItem('scoutingFormDraft');
-
-            this.showStatus('Form reset successfully', 'success');
-        }
-    }
-
-    handleNewEntry() {
-        this.handleReset();
-        this.qrDisplay.classList.remove('active');
+        this.saveDraft(tab);
         window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 
-    saveToLocalStorage() {
-        const data = this.collectFormData();
-        localStorage.setItem('scoutingFormDraft', JSON.stringify(data));
-    }
+    async submit() {
+        const tab = this.activeTab;
+        const data = this.collect(tab);
+        const errors = this.validate(tab, data);
+        if (errors.length) { this.showStatus(errors.join('\n'), 'error'); return; }
 
-    loadFromLocalStorage() {
-        const savedData = localStorage.getItem('scoutingFormDraft');
-        if (savedData) {
-            try {
-                const data = JSON.parse(savedData);
-                this.restoreFormData(data);
-            } catch (e) {
-                console.error('Error loading saved data:', e);
+        const lastMatch = data.match_number;
+        this.submitBtn.disabled = true;
+        this.showStatus('Sending…', 'loading');
+        try {
+            const res = await fetch(ENDPOINTS[tab], {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-Scout-Code': store.get('scoutCode', '') },
+                body: JSON.stringify(data),
+            });
+            const body = await res.json().catch(() => ({}));
+            if (res.status === 401) {
+                store.remove('scoutCode');
+                this.showForm(false);
+                this.showStatus('The scout code changed. Enter the new one, then press Submit again. Your answers are kept.', 'error');
+                return;
             }
-        }
-    }
+            if (!res.ok) throw new Error(describeError(body, res.status));
 
-    restoreFormData(data) {
-        CONFIG.fields.forEach(field => {
-            const value = data[field.id];
-            if (value === undefined || value === null) return;
-
-            if (field.type === 'counter') {
-                this.counterValues[field.id] = value;
-                const valueDisplay = document.getElementById(field.id + '-value');
-                if (valueDisplay) {
-                    valueDisplay.textContent = value;
-                }
-            } else if (field.type === 'checkbox') {
-                const checkbox = document.getElementById(field.id);
-                if (checkbox) {
-                    checkbox.checked = value;
-                }
-            } else {
-                const element = document.getElementById(field.id);
-                if (element) {
-                    element.value = value;
-                }
+            this.showStatus(body.message || 'Saved.', 'success');
+            this.reset(true);
+            if (tab === 'tab_match_scouting' && lastMatch) {
+                document.getElementById('match_number').value = lastMatch + 1;
+                this.saveDraft(tab);
             }
-        });
-    }
-
-    saveToHistory(data) {
-        let history = JSON.parse(localStorage.getItem('scoutingHistory') || '[]');
-        history.unshift(data);
-
-        // Keep only last 20 entries
-        if (history.length > 20) {
-            history = history.slice(0, 20);
+        } catch (err) {
+            const msg = err instanceof TypeError ? 'No connection to the server.' : err.message;
+            this.showStatus(`Not saved: ${msg} Your answers are still here; press Submit again.`, 'error');
+        } finally {
+            this.submitBtn.disabled = false;
         }
-
-        localStorage.setItem('scoutingHistory', JSON.stringify(history));
-        this.loadHistory();
-    }
-
-    loadHistory() {
-        const history = JSON.parse(localStorage.getItem('scoutingHistory') || '[]');
-
-        if (history.length === 0) {
-            this.historyContainer.innerHTML = '<p class="subtitle">No entries yet.</p>';
-            return;
-        }
-
-        this.historyContainer.innerHTML = '';
-
-        history.slice(0, 10).forEach((entry, index) => {
-            const item = document.createElement('div');
-            item.className = 'history-item';
-
-            const timestamp = new Date(entry.timestamp).toLocaleString();
-            item.innerHTML = `
-                <strong>#${index + 1}</strong> - 
-                Match <span>${entry.match_number || 'N/A'}</span> | 
-                Team <span>${entry.team_number || 'N/A'}</span> | 
-                Alliance <span>${entry.alliance || 'N/A'}</span> | 
-                <small>${timestamp}</small>
-            `;
-
-            this.historyContainer.appendChild(item);
-        });
     }
 
     showStatus(message, type) {
-        this.statusContainer.innerHTML = `
-            <div class="status-message status-${type}">
-                ${message}
-            </div>
-        `;
-
-        setTimeout(() => {
-            this.statusContainer.innerHTML = '';
-        }, 5000);
+        this.status.replaceChildren();
+        const div = document.createElement('div');
+        div.className = `status-message status-${type}`;
+        div.style.whiteSpace = 'pre-line';
+        div.textContent = message;
+        this.status.appendChild(div);
+        clearTimeout(this.statusTimer);
+        if (type === 'success') this.statusTimer = setTimeout(() => this.status.replaceChildren(), 5000);
+        if (type !== 'loading') this.status.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
 }
 
-// Initialize app when DOM is ready
-document.addEventListener('DOMContentLoaded', () => {
-    new ScoutingApp();
-});
+function describeError(body, status) {
+    // FastAPI validation errors arrive as a list of {loc, msg}.
+    if (Array.isArray(body.detail)) {
+        const labels = Object.fromEntries(CONFIG.fields.map(f => [f.id, f.label]));
+        return body.detail.map(e => `${labels[e.loc?.at(-1)] || e.loc?.at(-1)}: ${e.msg}`).join('\n') + '\n';
+    }
+    return (body.detail || `Server error ${status}`) + '.';
+}
+
+document.addEventListener('DOMContentLoaded', () => new ScoutingForm());

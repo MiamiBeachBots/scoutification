@@ -1,63 +1,29 @@
-version: '3.8'
-
+# Local development only. Production runs on the homelab Kubernetes cluster (see DEPLOY.md).
+#   docker compose up      then open http://localhost:8000 (form) and http://localhost:8501 (dashboard)
 services:
-  # Frontend - Nginx serving static files
-  frontend:
-    image: nginx:alpine
-    container_name: frc-scout-frontend
-    ports:
-      - "10081:80"
-    volumes:
-      - ./nginx.conf:/etc/nginx/nginx.conf:ro
-      - ./frontend:/usr/share/nginx/html:ro
-    networks:
-      - homelab-net
-    restart: unless-stopped
+  db:
+    image: docker.io/library/postgres:17-alpine
+    environment: {POSTGRES_USER: scout, POSTGRES_PASSWORD: devonly, POSTGRES_DB: scout}
+    volumes: [scout-dev-db:/var/lib/postgresql/data]
+    healthcheck: {test: ["CMD", "pg_isready", "-U", "scout"], interval: 5s, retries: 10}
 
-  # Backend - FastAPI
-  backend:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
-    container_name: frc-scout-backend
-    ports:
-      - "10082:8000"
-    volumes:
-      - scout-db:/data
-    environment:
-      - DB_PATH=/data/scouting_data.db
-    networks:
-      - homelab-net
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
+  api:
+    image: docker.io/library/python:3.13-slim
+    working_dir: /src/backend
+    command: sh -c "pip install -q --require-hashes -r requirements.txt && python -m uvicorn app:app --host 0.0.0.0 --port 8000"
+    environment: &db {DATABASE_URL: "postgresql://scout:devonly@db:5432/scout", EVENT_KEY: 2026dev, SCOUT_CODE: ""}
+    volumes: [./backend:/src/backend:ro, ./frontend:/src/frontend:ro]
+    ports: ["127.0.0.1:8000:8000"]
+    depends_on: {db: {condition: service_healthy}}
 
-  # Dashboard - Streamlit
   dashboard:
-    build:
-      context: ./dashboard
-      dockerfile: Dockerfile
-    container_name: frc-scout-dashboard
-    ports:
-      - "10083:8501"
-    volumes:
-      - scout-db:/data
-    environment:
-      - DB_PATH=/data/scouting_data.db
-    networks:
-      - homelab-net
-    restart: unless-stopped
-    depends_on:
-      - backend
+    image: docker.io/library/python:3.13-slim
+    working_dir: /src/dashboard
+    command: sh -c "pip install -q --require-hashes -r requirements.txt && python -m streamlit run dashboard.py --server.port 8501 --server.address 0.0.0.0 --server.headless true --browser.gatherUsageStats false"
+    environment: *db
+    volumes: [./dashboard:/src/dashboard:ro]
+    ports: ["127.0.0.1:8501:8501"]
+    depends_on: [api]
 
 volumes:
-  scout-db:
-    name: scout-db
-
-networks:
-  homelab-net:
-    name: homelab-net
-    external: true
+  scout-dev-db:

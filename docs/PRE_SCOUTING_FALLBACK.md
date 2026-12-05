@@ -1,6 +1,6 @@
 # 🤖 FRC Scouting 2026: REBUILT — Pit Scouting (Pre-Scouting) Fallback
 
-**Instructions:** Use this sheet ONLY if the digital scouting app is unreachable. Perform one check per robot in the pits. Use WiFi to upload when connection is restored.
+**Instructions:** Use this sheet ONLY if the digital scouting app is unreachable. Perform one check per robot in the pits. Type it into the app once the connection is back.
 
 ---
 

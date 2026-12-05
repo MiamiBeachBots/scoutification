@@ -1,5 +1,6 @@
-// Configuration for FRC Scouting Form
-// 2026 Game: REBUILT — Pre-scouting and Match Scouting unified
+// Scouting form definition, 2026 game: REBUILT.
+// Field ids must be unique across BOTH tabs (they become DOM ids) and must match
+// the field names in backend/app.py. Change both together at each season kickoff.
 
 const CONFIG = {
   tabs: [
@@ -12,7 +13,7 @@ const CONFIG = {
     team_info: { label: "Team Information", tab: "tab_pre_scouting" },
     robot_hardware: { label: "Robot Hardware", tab: "tab_pre_scouting" },
     expectations: { label: "Performance Expectations", tab: "tab_pre_scouting" },
-    pre_photo: { label: "Robot Photo", tab: "tab_pre_scouting", note: "Photos will NOT be sent via QR code due to size limits. Use WiFi submission." },
+    pre_photo: { label: "Robot Photo", tab: "tab_pre_scouting" },
 
     // MATCH SCOUTING TABS
     match_info: { label: "Match Information", tab: "tab_match_scouting" },
@@ -22,7 +23,7 @@ const CONFIG = {
     performance: { label: "Advanced Performance Analytics", tab: "tab_match_scouting" },
     endgame: { label: "End Game & Notes", tab: "tab_match_scouting" },
     alliance_rp: { label: "Alliance Ranking Points", tab: "tab_match_scouting" },
-    match_photo: { label: "Match Photo", tab: "tab_match_scouting", note: "Direct Server Submission Only." }
+    match_photo: { label: "Match Photo", tab: "tab_match_scouting" }
   },
 
   fields: [
@@ -72,7 +73,7 @@ const CONFIG = {
       category: "robot_hardware"
     },
     {
-      id: "preferred_traversal",
+      id: "pre_preferred_traversal",
       label: "Preferred Field Traversal",
       type: "dropdown",
       options: ["Bump", "Trench", "Both", "Neither"],
@@ -90,8 +91,7 @@ const CONFIG = {
       label: "Take Robot Photo",
       type: "file",
       accept: "image/*",
-      category: "pre_photo",
-      wifi_only: true
+      category: "pre_photo"
     },
     {
       id: "expected_auto_fuel",
@@ -337,12 +337,7 @@ const CONFIG = {
       label: "Take Match Photo (Optional)",
       type: "file",
       accept: "image/*",
-      category: "match_photo",
-      wifi_only: true
+      category: "match_photo"
     }
   ]
 };
-
-if (typeof module !== 'undefined' && module.exports) {
-  module.exports = CONFIG;
-}
