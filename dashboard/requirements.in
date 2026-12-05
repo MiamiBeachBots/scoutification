@@ -1,0 +1,6 @@
+# Direct deps; lock with: uv pip compile --generate-hashes --python-version 3.13 --python-platform x86_64-manylinux_2_28 requirements.in -o requirements.txt
+streamlit
+pandas
+altair
+requests
+psycopg[binary]
